@@ -119,3 +119,51 @@ func TestRTUOverUDPCloseIdle(t *testing.T) {
 		t.Fatal("connection is not closed after the idle timeout")
 	}
 }
+
+func TestRTUOverUDPLateResponseAfterTimeout(t *testing.T) {
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	go func() {
+		buf := make([]byte, rtuMaxSize)
+		for request := 0; ; request++ {
+			n, addr, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			req := append([]byte(nil), buf[:n]...)
+			if request == 0 {
+				// Answer the first request only after the client timed out
+				go func() {
+					time.Sleep(200 * time.Millisecond)
+					conn.WriteTo(rtuFrame(req[0], req[1], 0x02, 0xde, 0xad), addr)
+				}()
+				continue
+			}
+			conn.WriteTo(rtuFrame(req[0], req[1], 0x02, 0x12, 0x34), addr)
+		}
+	}()
+
+	handler := NewRTUOverUDPClientHandler(conn.LocalAddr().String())
+	handler.SlaveID = 1
+	handler.Timeout = 100 * time.Millisecond
+	defer handler.Close()
+	client := NewClient(handler)
+
+	if _, err := client.ReadHoldingRegisters(context.Background(), 0, 1); err == nil {
+		t.Fatal("expected the first request to time out")
+	}
+	// Let the late reply to the first request arrive
+	time.Sleep(300 * time.Millisecond)
+
+	results, err := client.ReadHoldingRegisters(context.Background(), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(results, []byte{0x12, 0x34}) {
+		t.Errorf("expected % x, got % x (late reply to the previous request)", []byte{0x12, 0x34}, results)
+	}
+}

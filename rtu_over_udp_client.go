@@ -77,6 +77,15 @@ func (mb *rtuUDPTransporter) Send(ctx context.Context, aduRequest []byte) (aduRe
 	if err = mb.connect(ctx); err != nil {
 		return
 	}
+	// Close the connection on any error. RTU has no transaction ID, so a reply
+	// that arrives after a timeout would otherwise be read as the response to
+	// the next request. A new connection uses a different local port and the
+	// late reply is dropped.
+	defer func() {
+		if err != nil {
+			mb.close()
+		}
+	}()
 
 	// Set timer to close when idle
 	mb.lastActivity = time.Now()
